@@ -1,9 +1,19 @@
-name: Build Windows installer
+name: Build and publish release
+
+# This file lives in the PUBLIC precenter-releases repository.
+# It downloads the PRIVATE source code, builds the installer, and publishes the release here.
+# Public repositories get unlimited free build minutes, so there is no limit on how often you release.
 
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+    inputs:
+      version:
+        description: 'Version number without the v, for example 1.1.5'
+        required: true
+      notes:
+        description: 'What is new in this version (shown in the app under Updates)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -11,23 +21,36 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version }}
     defaults:
       run:
-        working-directory: precenter-desktop
+        working-directory: src/precenter-desktop
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the private source code
+        uses: actions/checkout@v4
+        with:
+          repository: markebora/precenter
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: main
+          path: src
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
+      - name: Check the version number
+        shell: pwsh
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            throw "The version must look like 1.1.5 (no v, no spaces). You typed: $env:VERSION"
+          }
+
+      - name: Use the version number
+        run: npm version $env:VERSION --no-git-tag-version --allow-same-version
+
       - name: Install
         run: npm install
-
-      - name: Use the tag as the app version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: npm version ($env:GITHUB_REF_NAME -replace '^v\.?','') --no-git-tag-version --allow-same-version
 
       - name: Check the shell logic
         run: npm test
@@ -41,53 +64,19 @@ jobs:
         shell: pwsh
         run: |
           $setup = @(Get-ChildItem "dist/Disciples-PreCenter-Setup-*.exe")
-
           if ($setup.Count -ne 1) {
             throw "Expected exactly one Setup installer."
           }
-
           Copy-Item $setup[0].FullName "dist/Disciples-PreCenter-Setup.exe"
 
-      - name: Keep the files
-        uses: actions/upload-artifact@v4
-        with:
-          name: Disciples-PreCenter-Windows
-          path: |
-            precenter-desktop/dist/Disciples-PreCenter-Setup-*.exe
-            precenter-desktop/dist/Disciples-PreCenter-Setup.exe
-            precenter-desktop/dist/latest.yml
-            precenter-desktop/dist/Disciples-PreCenter-Setup-*.exe.blockmap
-          if-no-files-found: error
-
-      - name: Publish a release (tags only)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          repository: markebora/precenter-releases
-          token: ${{ secrets.RELEASES_TOKEN }}
-          tag_name: ${{ github.ref_name }}
+          tag_name: v${{ inputs.version }}
+          name: Disciples PreCenter v${{ inputs.version }}
+          body: ${{ inputs.notes }}
           files: |
-            precenter-desktop/dist/Disciples-PreCenter-Setup-*.exe
-            precenter-desktop/dist/Disciples-PreCenter-Setup.exe
-            precenter-desktop/dist/latest.yml
-            precenter-desktop/dist/Disciples-PreCenter-Setup-*.exe.blockmap
-
-      - name: Save the version in package.json (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $v = $env:GITHUB_REF_NAME -replace '^v\.?',''
-          git reset --hard
-          git fetch origin main
-          git checkout -B main origin/main
-          npm version $v --no-git-tag-version --allow-same-version
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json
-          if (Test-Path package-lock.json) { git add package-lock.json }
-          git diff --cached --quiet
-          if ($LASTEXITCODE -ne 0) {
-            git commit -m "Version $v"
-            git push origin HEAD:main
-          }
+            src/precenter-desktop/dist/Disciples-PreCenter-Setup-*.exe
+            src/precenter-desktop/dist/Disciples-PreCenter-Setup.exe
+            src/precenter-desktop/dist/latest.yml
+            src/precenter-desktop/dist/Disciples-PreCenter-Setup-*.exe.blockmap
