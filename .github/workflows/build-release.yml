@@ -11,7 +11,7 @@ on:
         description: 'Version number without the v, for example 1.1.5'
         required: true
       notes:
-        description: 'What is new in this version (shown in the app under Updates)'
+        description: 'What is new. Leave this empty to use RELEASE-NOTES.md of the precenter repository'
         required: false
         default: ''
 
@@ -34,6 +34,30 @@ jobs:
           token: ${{ secrets.SOURCE_TOKEN }}
           ref: main
           path: src
+
+      # The app (Updates) and the website both show the text of the release, so one file is enough for both
+      - name: Get the release notes
+        shell: bash
+        working-directory: .
+        env:
+          NOTES: ${{ inputs.notes }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FILE=src/RELEASE-NOTES.md
+          if [ -n "$NOTES" ]; then
+            printf '%s\n' "$NOTES" > notes.md
+          elif [ -s "$FILE" ]; then
+            tr -d '\r' < "$FILE" | sed '1s/^\xEF\xBB\xBF//' > notes.md
+            NEW=$(tr -s '[:space:]' ' ' < notes.md | sed 's/^ //; s/ $//')
+            OLD=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '.[] | select(.tag_name != "v" + env.VERSION) | .body // "" | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")')
+            if grep -qxF -- "$NEW" <<< "$OLD"; then
+              echo "::error::RELEASE-NOTES.md still has the text of an earlier version. Change it in the precenter repository, then run this again."; exit 1
+            fi
+          else
+            echo "::warning::There is no RELEASE-NOTES.md and nothing was typed, so this version has no notes."; : > notes.md
+          fi
+          if [ "$(wc -m < notes.md)" -gt 6000 ]; then echo "::warning::The app and the website show only the first 6,000 characters of the notes."; fi
+          cat notes.md
 
       - uses: actions/setup-node@v4
         with:
@@ -74,7 +98,7 @@ jobs:
         with:
           tag_name: v${{ inputs.version }}
           name: Disciples PreCenter v${{ inputs.version }}
-          body: ${{ inputs.notes }}
+          body_path: notes.md
           files: |
             src/precenter-desktop/dist/Disciples-PreCenter-Setup-*.exe
             src/precenter-desktop/dist/Disciples-PreCenter-Setup.exe
